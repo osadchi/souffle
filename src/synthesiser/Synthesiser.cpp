@@ -576,6 +576,12 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                     synthesiser.getRelationName(synthesiser.lookup(swap.getSecondRelation()));
 
             out << "std::swap(" << deltaKnowledge << ", " << newKnowledge << ");\n";
+            out << "if (std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr && "
+                   "(iter < 10 || iter % 1000 == 0) && !"
+                << deltaKnowledge << "->empty()) std::cerr << "
+                   "\"SOUFFLE_DELTA relation="
+                << synthesiser.lookup(swap.getFirstRelation())->getName()
+                << " size=\" << " << deltaKnowledge << "->size() << \"\\n\";\n";
             PRINT_END_COMMENT(out);
         }
 
@@ -671,6 +677,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
             // insert statements of the rule
             dispatch(dbg.getStatement(), out);
+            out << "if (std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
+                   "(iter < 10 || iter % 1000 == 0)) "
+                   "std::cerr << \"SOUFFLE_RULE_END iter=\" << iter << \"\\n\";\n";
             PRINT_END_COMMENT(out);
         }
 
@@ -705,6 +714,16 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             PRINT_BEGIN_COMMENT(out);
 
             out << "auto part = " << relName << "->partition();\n";
+            out << "const bool souffleTraceParallel = "
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr;\n";
+            out << "const std::size_t souffleTraceParallelTotal = part.size();\n";
+            out << "const std::size_t souffleTraceParallelStep = "
+                   "std::max<std::size_t>(1, souffleTraceParallelTotal / 100);\n";
+            out << "std::atomic<std::size_t> souffleTraceParallelDone{0};\n";
+            out << "if (souffleTraceParallel) std::cerr << "
+                   "\"SOUFFLE_PARALLEL_BEGIN relation="
+                << rel->getName()
+                << " partitions=\" << souffleTraceParallelTotal << \"\\n\";\n";
             out << "PARALLEL_START\n";
             out << preamble.str();
             out << R"cpp(
@@ -724,7 +743,20 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
             out << "}\n";
             out << "} catch(std::exception &e) { signalHandler->error(e.what());}\n";
+            out << "if (souffleTraceParallel) {\n"
+                   "const std::size_t souffleTraceParallelNow = "
+                   "souffleTraceParallelDone.fetch_add(1, std::memory_order_relaxed) + 1;\n"
+                   "if (souffleTraceParallelNow == souffleTraceParallelTotal || "
+                   "souffleTraceParallelNow % souffleTraceParallelStep == 0) "
+                   "std::cerr << \"SOUFFLE_PARALLEL_PROGRESS relation="
+                << rel->getName()
+                << " done=\" << souffleTraceParallelNow << \"/\" "
+                   "<< souffleTraceParallelTotal << \"\\n\";\n"
+                   "}\n";
             out << "}\n";
+            out << "if (souffleTraceParallel) std::cerr << "
+                   "\"SOUFFLE_PARALLEL_END relation="
+                << rel->getName() << "\\n\";\n";
 
             PRINT_END_COMMENT(out);
         }
@@ -985,6 +1017,16 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                 << "lowerUpperRange_" << keys << "(" << rangeBounds.first.str() << ","
                 << rangeBounds.second.str() << ");\n";
             out << "auto part = range.partition();\n";
+            out << "const bool souffleTraceParallel = "
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr;\n";
+            out << "const std::size_t souffleTraceParallelTotal = part.size();\n";
+            out << "const std::size_t souffleTraceParallelStep = "
+                   "std::max<std::size_t>(1, souffleTraceParallelTotal / 100);\n";
+            out << "std::atomic<std::size_t> souffleTraceParallelDone{0};\n";
+            out << "if (souffleTraceParallel) std::cerr << "
+                   "\"SOUFFLE_PARALLEL_BEGIN relation="
+                << rel->getName()
+                << " partitions=\" << souffleTraceParallelTotal << \"\\n\";\n";
             out << "PARALLEL_START\n";
             out << preamble.str();
             out << R"cpp(
@@ -1004,7 +1046,20 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
             out << "}\n";
             out << "} catch(std::exception &e) { signalHandler->error(e.what());}\n";
+            out << "if (souffleTraceParallel) {\n"
+                   "const std::size_t souffleTraceParallelNow = "
+                   "souffleTraceParallelDone.fetch_add(1, std::memory_order_relaxed) + 1;\n"
+                   "if (souffleTraceParallelNow == souffleTraceParallelTotal || "
+                   "souffleTraceParallelNow % souffleTraceParallelStep == 0) "
+                   "std::cerr << \"SOUFFLE_PARALLEL_PROGRESS relation="
+                << rel->getName()
+                << " done=\" << souffleTraceParallelNow << \"/\" "
+                   "<< souffleTraceParallelTotal << \"\\n\";\n"
+                   "}\n";
             out << "}\n";
+            out << "if (souffleTraceParallel) std::cerr << "
+                   "\"SOUFFLE_PARALLEL_END relation="
+                << rel->getName() << "\\n\";\n";
 
             PRINT_END_COMMENT(out);
         }
