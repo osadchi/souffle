@@ -65,6 +65,7 @@
 #include "ram/utility/Utils.h"
 #include "souffle/TypeAttribute.h"
 #include "souffle/utility/StringUtil.h"
+#include <algorithm>
 #include <map>
 #include <unordered_set>
 #include <vector>
@@ -683,6 +684,25 @@ std::vector<ast::Atom*> ClauseTranslator::getAtomOrdering(const ast::Clause& cla
         atomNames.push_back(getClauseAtomName(clause, atom));
     }
     auto newOrder = context.getSipsMetric()->getReordering(&clause, atomNames);
+
+    // A delta of a subsumptive relation is already the iteration frontier.
+    // Keep it outermost so recursive consumers do not require a separate
+    // partially-bound index for every surrounding join shape.  Besides
+    // probing less data, this makes materialising the next delta markedly
+    // cheaper because indirect relations have fewer indexes to maintain.
+    if (isRecursive()) {
+        for (std::size_t atomIndex = 0; atomIndex < atoms.size(); ++atomIndex) {
+            if (atomNames[atomIndex].rfind("@delta_", 0) == 0 &&
+                    context.hasSubsumptiveClause(atoms[atomIndex]->getQualifiedName())) {
+                auto position = std::find(newOrder.begin(), newOrder.end(), atomIndex);
+                if (position != newOrder.end() && position != newOrder.begin()) {
+                    newOrder.erase(position);
+                    newOrder.insert(newOrder.begin(), atomIndex);
+                }
+                break;
+            }
+        }
+    }
     return reorderAtoms(atoms, newOrder);
 }
 

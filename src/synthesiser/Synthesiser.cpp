@@ -714,8 +714,12 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             PRINT_BEGIN_COMMENT(out);
 
             out << "auto part = " << relName << "->partition();\n";
+            out << "const char* souffleTraceParallelRelation = "
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL_RELATION\");\n";
             out << "const bool souffleTraceParallel = "
-                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr;\n";
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr && "
+                   "(souffleTraceParallelRelation == nullptr || std::string(souffleTraceParallelRelation) == \""
+                << rel->getName() << "\");\n";
             out << "const std::size_t souffleTraceParallelTotal = part.size();\n";
             out << "const std::size_t souffleTraceParallelStep = "
                    "std::max<std::size_t>(1, souffleTraceParallelTotal / 100);\n";
@@ -1017,8 +1021,12 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                 << "lowerUpperRange_" << keys << "(" << rangeBounds.first.str() << ","
                 << rangeBounds.second.str() << ");\n";
             out << "auto part = range.partition();\n";
+            out << "const char* souffleTraceParallelRelation = "
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL_RELATION\");\n";
             out << "const bool souffleTraceParallel = "
-                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr;\n";
+                   "std::getenv(\"SOUFFLE_TRACE_PARALLEL\") != nullptr && "
+                   "(souffleTraceParallelRelation == nullptr || std::string(souffleTraceParallelRelation) == \""
+                << rel->getName() << "\");\n";
             out << "const std::size_t souffleTraceParallelTotal = part.size();\n";
             out << "const std::size_t souffleTraceParallelStep = "
                    "std::max<std::size_t>(1, souffleTraceParallelTotal / 100);\n";
