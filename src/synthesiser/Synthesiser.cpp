@@ -558,6 +558,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             PRINT_BEGIN_COMMENT(out);
             out << "iter = 0;\n";
             out << "for(;;) {\n";
+            out << "if (std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr && "
+                   "(iter < 10 || iter % 1000 == 0)) "
+                   "std::cerr << \"SOUFFLE_ITERATION \" << iter << \"\\n\";\n";
             dispatch(loop.getBody(), out);
             out << "iter++;\n";
             out << "}\n";
@@ -595,9 +598,24 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
         void visit_(type_identity<Call>, const Call& call, std::ostream& out) override {
             PRINT_BEGIN_COMMENT(out);
+            const std::string relationName = call.getName().rfind("stratum_", 0) == 0
+                                                     ? call.getName().substr(8)
+                                                     : call.getName();
             out << "{\n";
             out << " std::vector<RamDomain> args, ret;\n";
+            // Large embedded programs can spend most of their time and memory
+            // in a single generated stratum.  Keep the normal path silent, but
+            // allow the embedding application to identify that stratum without
+            // enabling verbose per-rule logging (which can produce enormous
+            // logs for recursive rules).
+            out << " if (std::getenv(\"SOUFFLE_TRACE_STRATA\") != nullptr) "
+                   "std::cerr << \"SOUFFLE_STRATUM_BEGIN "
+                << call.getName() << "\\n\";\n";
             out << synthesiser.convertStratumIdent(call.getName()) << ".run(args, ret);\n";
+            out << " if (std::getenv(\"SOUFFLE_TRACE_STRATA\") != nullptr) "
+                   "{ auto* traceRelation = getRelation(\""
+                << relationName << "\"); std::cerr << \"SOUFFLE_STRATUM_END " << call.getName()
+                << " size=\" << (traceRelation == nullptr ? 0 : traceRelation->size()) << \"\\n\"; }\n";
             out << "}\n";
             PRINT_END_COMMENT(out);
         }
@@ -645,6 +663,11 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             out << "signalHandler->setMsg(R\"_(";
             out << dbg.getMessage();
             out << ")_\");\n";
+            out << "if (std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
+                   "(iter < 10 || iter % 1000 == 0)) "
+                   "std::cerr << \"SOUFFLE_RULE_BEGIN iter=\" << iter << R\"_( ";
+            out << dbg.getMessage();
+            out << ")_\" << \"\\n\";\n";
 
             // insert statements of the rule
             dispatch(dbg.getStatement(), out);

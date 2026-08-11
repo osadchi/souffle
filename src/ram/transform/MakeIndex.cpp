@@ -95,7 +95,9 @@ ExpressionPair MakeIndexTransformer::getLowerUpperExpression(Condition* c, std::
                                  !glb->config().has("swig");
         bool provenance = rep == RelationRepresentation::PROVENANCE;
         bool btree = (rep == RelationRepresentation::BTREE || rep == RelationRepresentation::DEFAULT ||
-                      rep == RelationRepresentation::BTREE_DELETE);
+                      rep == RelationRepresentation::BTREE_DELETE ||
+                      rep == RelationRepresentation::DIAGONAL ||
+                      rep == RelationRepresentation::COMPACT);
         auto op = binRelOp->getOperator();
 
         // don't index FEQ in interpreter mode

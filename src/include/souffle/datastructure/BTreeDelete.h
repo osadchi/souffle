@@ -2594,7 +2594,7 @@ const SearchStrategy btree_delete<Key, Comparator, Allocator, blockSize, SearchS
  */
 template <typename Key, typename Comparator = detail::comparator<Key>,
         typename Allocator = std::allocator<Key>,  // is ignored so far
-        unsigned blockSize = 256,
+        unsigned blockSize = 2048,
         typename SearchStrategy = typename souffle::detail::default_strategy<Key>::type,
         typename WeakComparator = Comparator, typename Updater = souffle::detail::updater<Key>>
 class btree_delete_set : public souffle::detail::btree_delete<Key, Comparator, Allocator, blockSize,
@@ -2657,7 +2657,7 @@ public:
  */
 template <typename Key, typename Comparator = detail::comparator<Key>,
         typename Allocator = std::allocator<Key>,  // is ignored so far
-        unsigned blockSize = 256,
+        unsigned blockSize = 2048,
         typename SearchStrategy = typename souffle::detail::default_strategy<Key>::type,
         typename WeakComparator = Comparator, typename Updater = souffle::detail::updater<Key>>
 class btree_delete_multiset : public souffle::detail::btree_delete<Key, Comparator, Allocator, blockSize,

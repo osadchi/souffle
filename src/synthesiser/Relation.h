@@ -130,13 +130,17 @@ private:
 
 class IndirectRelation : public Relation {
 public:
-    IndirectRelation(const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection)
-            : Relation(ramRel, indexSelection) {}
+    IndirectRelation(const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection,
+            bool hasErase = false)
+            : Relation(ramRel, indexSelection), hasErase(hasErase) {}
 
     void computeIndices() override;
     std::string getTypeNamespace();
     std::string getTypeName() override;
     void generateTypeStruct(GenDb& db) override;
+
+private:
+    const bool hasErase;
 };
 
 class BrieRelation : public Relation {
@@ -153,6 +157,26 @@ public:
 class EqrelRelation : public Relation {
 public:
     EqrelRelation(const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection)
+            : Relation(ramRel, indexSelection) {}
+
+    void computeIndices() override;
+    std::string getTypeName() override;
+    void generateTypeStruct(GenDb& db) override;
+};
+
+class DiagonalRelation : public Relation {
+public:
+    DiagonalRelation(const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection)
+            : Relation(ramRel, indexSelection) {}
+
+    void computeIndices() override;
+    std::string getTypeName() override;
+    void generateTypeStruct(GenDb& db) override;
+};
+
+class CompactRelation : public Relation {
+public:
+    CompactRelation(const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection)
             : Relation(ramRel, indexSelection) {}
 
     void computeIndices() override;

@@ -135,6 +135,8 @@
 %token BTREE_QUALIFIER           "BTREE datastructure qualifier"
 %token BTREE_DELETE_QUALIFIER    "BTREE_DELETE datastructure qualifier"
 %token EQREL_QUALIFIER           "equivalence relation qualifier"
+%token DIAGONAL_QUALIFIER        "diagonal relation qualifier"
+%token COMPACT_QUALIFIER         "compact ternary relation qualifier"
 %token OVERRIDABLE_QUALIFIER     "relation qualifier overidable"
 %token INLINE_QUALIFIER          "relation qualifier inline"
 %token NO_INLINE_QUALIFIER       "relation qualifier no_inline"
@@ -576,6 +578,14 @@ relation_tags
   | relation_tags EQREL_QUALIFIER
     {
       $$ = driver.addReprTag(RelationTag::EQREL, @2, $1);
+    }
+  | relation_tags DIAGONAL_QUALIFIER
+    {
+      $$ = driver.addReprTag(RelationTag::DIAGONAL, @2, $1);
+    }
+  | relation_tags COMPACT_QUALIFIER
+    {
+      $$ = driver.addReprTag(RelationTag::COMPACT, @2, $1);
     }
   /* Deprecated Qualifiers */
   | relation_tags OUTPUT_QUALIFIER

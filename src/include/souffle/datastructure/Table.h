@@ -20,6 +20,7 @@
 #include <iosfwd>
 #include <iterator>
 
+
 namespace souffle {
 
 template <typename T, unsigned blockSize = 4096>

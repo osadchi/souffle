@@ -640,6 +640,16 @@ void SemanticCheckerImpl::checkRelation(const Relation& relation) {
         }
     }
 
+    if (relation.getRepresentation() == RelationRepresentation::DIAGONAL && relation.getArity() != 2) {
+        report.addError("Diagonal relation " + toString(relation.getQualifiedName()) + " is not binary",
+                relation.getSrcLoc());
+    }
+
+    if (relation.getRepresentation() == RelationRepresentation::COMPACT && relation.getArity() != 3) {
+        report.addError("Compact relation " + toString(relation.getQualifiedName()) + " is not ternary",
+                relation.getSrcLoc());
+    }
+
     // check subsumption relations
     bool hasSubsumptiveRule = visitExists(program, [&](const ast::SubsumptiveClause& sClause) {
         return sClause.getHead()->getQualifiedName() == relation.getQualifiedName();

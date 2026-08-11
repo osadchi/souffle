@@ -48,6 +48,14 @@ Own<Relation> Relation::getSynthesiserRelation(
         const ram::Relation& ramRel, const ram::analysis::IndexCluster& indexSelection) {
     Relation* rel;
 
+    const std::size_t arity = ramRel.getArity();
+    const std::size_t indexCount = indexSelection.getAllOrders().size();
+    // A direct relation stores the complete tuple in every B-tree index.
+    // An indirect relation stores the tuple once and a pointer in each index.
+    // Use indirection only when it cuts estimated key storage by at least 25%.
+    const bool indirectSavesStorage = indexCount > 1 &&
+                                      4 * (arity + indexCount) <= 3 * arity * indexCount;
+
     // Handle the qualifier in souffle code
     if (ramRel.getRepresentation() == RelationRepresentation::PROVENANCE) {
         rel = new DirectRelation(ramRel, indexSelection, true, false);
@@ -56,16 +64,24 @@ Own<Relation> Relation::getSynthesiserRelation(
     } else if (ramRel.getRepresentation() == RelationRepresentation::BTREE) {
         rel = new DirectRelation(ramRel, indexSelection, false, false);
     } else if (ramRel.getRepresentation() == RelationRepresentation::BTREE_DELETE) {
-        rel = new DirectRelation(ramRel, indexSelection, false, true);
+        if (indirectSavesStorage) {
+            rel = new IndirectRelation(ramRel, indexSelection, true);
+        } else {
+            rel = new DirectRelation(ramRel, indexSelection, false, true);
+        }
     } else if (ramRel.getRepresentation() == RelationRepresentation::BRIE) {
         rel = new BrieRelation(ramRel, indexSelection);
     } else if (ramRel.getRepresentation() == RelationRepresentation::EQREL) {
         rel = new EqrelRelation(ramRel, indexSelection);
+    } else if (ramRel.getRepresentation() == RelationRepresentation::DIAGONAL) {
+        rel = new DiagonalRelation(ramRel, indexSelection);
+    } else if (ramRel.getRepresentation() == RelationRepresentation::COMPACT) {
+        rel = new CompactRelation(ramRel, indexSelection);
     } else if (ramRel.getRepresentation() == RelationRepresentation::INFO) {
         rel = new InfoRelation(ramRel, indexSelection);
     } else {
         // Handle the data structure command line flag
-        if (ramRel.getArity() > 6) {
+        if (indirectSavesStorage) {
             rel = new IndirectRelation(ramRel, indexSelection);
         } else {
             rel = new DirectRelation(ramRel, indexSelection, false, false);
@@ -543,7 +559,12 @@ void DirectRelation::generateTypeStruct(GenDb& db) {
     // partition method for parallelism
     decl << "std::vector<range<iterator>> partition() const;\n";
     def << "std::vector<range<iterator>> Type::partition() const {\n";
-    def << "return ind_" << masterIndex << ".getChunks(400);\n";
+    // A few hundred equal-sized outer ranges are not enough for highly
+    // skewed joins: the final range can keep one worker busy while every
+    // other worker waits at the OpenMP barrier.  Finer ranges preserve the
+    // same iteration order within each chunk and let dynamic scheduling keep
+    // wide machines occupied through the tail of a rule.
+    def << "return ind_" << masterIndex << ".getChunks(4096);\n";
     def << "}\n";
 
     // purge method
@@ -602,12 +623,27 @@ void IndirectRelation::computeIndices() {
     // generate a full index if no indices exist
     assert(!inds.empty() && "no full index in relation");
 
-    // check for full index
-    for (std::size_t i = 0; i < inds.size(); i++) {
-        auto& ind = inds[i];
-        if (ind.size() == getArity()) {
-            masterIndex = i;
-            break;
+    if (hasErase) {
+        // Deletion needs an exact key in every index. This matches the direct
+        // BTREE_DELETE representation, which expands partial search orders to
+        // full permutations before generating its B-trees.
+        for (auto& ind : inds) {
+            std::set<std::size_t> present(ind.begin(), ind.end());
+            for (std::size_t attr = 0; attr < getArity(); ++attr) {
+                if (present.find(attr) == present.end()) {
+                    ind.push_back(attr);
+                }
+            }
+        }
+        masterIndex = 0;
+    } else {
+        // check for full index
+        for (std::size_t i = 0; i < inds.size(); i++) {
+            auto& ind = inds[i];
+            if (ind.size() == getArity()) {
+                masterIndex = i;
+                break;
+            }
         }
     }
     assert(masterIndex < inds.size() && "no full index in relation");
@@ -625,7 +661,8 @@ std::string IndirectRelation::getTypeNamespace() {
     }
 
     std::stringstream res;
-    res << "t_btree_" << getTypeAttributeString(relation.getAttributeTypes(), attributesUsed);
+    res << (hasErase ? "t_btree_delete_indirect_" : "t_btree_")
+        << getTypeAttributeString(relation.getAttributeTypes(), attributesUsed);
 
     for (auto& ind : getIndices()) {
         res << "__" << join(ind, "_");
@@ -658,7 +695,10 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
 
     cl.addInclude("\"souffle/SouffleInterface.h\"");
     cl.addInclude("\"souffle/datastructure/Table.h\"");
-    cl.addInclude("\"souffle/datastructure/BTree.h\"");
+    cl.addInclude(hasErase ? "\"souffle/datastructure/BTreeDelete.h\""
+                           : "\"souffle/datastructure/BTree.h\"");
+    cl.addInclude("<array>");
+    cl.addInclude("<functional>");
 
     // struct definition
     decl << "struct Type {\n";
@@ -667,9 +707,19 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     // stored tuple type
     decl << "using t_tuple = Tuple<RamDomain, " << arity << ">;\n";
 
-    // table and lock required for storing actual data for indirect indices
-    decl << "Table<t_tuple> dataTable;\n";
-    decl << "Lock insert_lock;\n";
+    // Keep tuple storage stable while allowing unrelated keys to be inserted
+    // concurrently. A single relation-wide lock serializes high-volume
+    // recursive relations, so use a deterministic full-tuple hash to select
+    // one of several independently locked stores instead.
+    constexpr std::size_t indirectLaneCount = 64;
+    decl << "static constexpr std::size_t IndirectLaneCount = " << indirectLaneCount << ";\n";
+    // Striped stores need a smaller allocation quantum than the legacy
+    // single store.  With 64 lanes, Table's 4096-tuple default can leave up
+    // to 63 large, mostly-empty tail blocks per relation.  A 256-tuple block
+    // retains stable addresses and amortised allocation while bounding that
+    // per-lane slack to one sixteenth.
+    decl << "std::array<Table<t_tuple,256>,IndirectLaneCount> dataTables;\n";
+    decl << "std::array<Lock,IndirectLaneCount> insertLocks;\n";
 
     // btree types
     for (std::size_t i = 0; i < inds.size(); i++) {
@@ -740,10 +790,13 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
         decl << ";\n }\n";
         decl << "};\n";
 
+        const std::string btreeName = hasErase ? "btree_delete" : "btree";
         if (ind.size() == arity) {
-            decl << "using t_ind_" << i << " = btree_set<const t_tuple*," << comparator << ">;\n";
+            decl << "using t_ind_" << i << " = " << btreeName << "_set<const t_tuple*," << comparator
+                 << ">;\n";
         } else {
-            decl << "using t_ind_" << i << " = btree_multiset<const t_tuple*," << comparator << ">;\n";
+            decl << "using t_ind_" << i << " = " << btreeName << "_multiset<const t_tuple*," << comparator
+                 << ">;\n";
         }
 
         decl << "t_ind_" << i << " ind_" << i << ";\n";
@@ -769,6 +822,22 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     def << "using context = Type::context;\n";
     def << "context Type::createContext() { return context(); }\n";
 
+    // Delete-capable indirect relations keep tuple storage stable in the table
+    // and remove only the pointer from each index. A later reinsertion may
+    // append a fresh copy; all storage is reclaimed by purge().
+    if (hasErase) {
+        decl << "bool erase(const t_tuple& t);\n";
+        def << "bool Type::erase(const t_tuple& t) {\n";
+        def << "auto pos = ind_" << masterIndex << ".find(&t);\n";
+        def << "if (pos == ind_" << masterIndex << ".end()) return false;\n";
+        def << "const t_tuple* masterCopy = *pos;\n";
+        for (std::size_t i = 0; i < numIndexes; i++) {
+            def << "ind_" << i << ".erase(masterCopy);\n";
+        }
+        def << "return true;\n";
+        def << "}\n";
+    }
+
     // insert methods
     decl << "bool insert(const t_tuple& t);\n";
     def << "bool Type::insert(const t_tuple& t) {\n";
@@ -779,13 +848,17 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     decl << "bool insert(const t_tuple& t, context& h);\n";
 
     def << "bool Type::insert(const t_tuple& t, context& h) {\n";
+    def << "std::size_t tupleHash = 0;\n";
+    for (std::size_t i = 0; i < arity; ++i) {
+        def << "tupleHash ^= std::hash<RamDomain>{}(t[" << i
+            << "]) + 0x9e3779b9U + (tupleHash << 6U) + (tupleHash >> 2U);\n";
+    }
+    def << "const std::size_t lane = tupleHash & (IndirectLaneCount - 1);\n";
     def << "const t_tuple* masterCopy = nullptr;\n";
-    def << "{\n";
-    def << "auto lease = insert_lock.acquire();\n";
+    def << "auto lease = insertLocks[lane].acquire();\n";
     def << "if (contains(t, h)) return false;\n";
-    def << "masterCopy = &dataTable.insert(t);\n";
+    def << "masterCopy = &dataTables[lane].insert(t);\n";
     def << "ind_" << masterIndex << ".insert(masterCopy, h.hints_" << masterIndex << "_lower);\n";
-    def << "}\n";
     for (std::size_t i = 0; i < numIndexes; i++) {
         if (i != masterIndex) {
             def << "ind_" << i << ".insert(masterCopy, h.hints_" << i << "_lower"
@@ -927,7 +1000,7 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     decl << "std::vector<range<iterator>> partition() const;\n";
     def << "std::vector<range<iterator>> Type::partition() const {\n";
     def << "std::vector<range<iterator>> res;\n";
-    def << "for (const auto& cur : ind_" << masterIndex << ".getChunks(400)) {\n";
+    def << "for (const auto& cur : ind_" << masterIndex << ".getChunks(4096)) {\n";
     def << "    res.push_back(make_range(derefIter(cur.begin()), derefIter(cur.end())));\n";
     def << "}\n";
     def << "return res;\n";
@@ -939,7 +1012,7 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     for (std::size_t i = 0; i < numIndexes; i++) {
         def << "ind_" << i << ".clear();\n";
     }
-    def << "dataTable.clear();\n";
+    def << "for (auto& table : dataTables) table.clear();\n";
     def << "}\n";
 
     // begin and end iterators
@@ -1314,6 +1387,50 @@ std::string EqrelRelation::getTypeName() {
 void EqrelRelation::generateTypeStruct(GenDb& db) {
     db.datastructureIncludes(getTypeName(), "\"souffle/datastructure/EqRel.h\"");
     return;
+}
+
+// -------- Diagonal Relation --------
+
+void DiagonalRelation::computeIndices() {
+    computedIndices = {};
+}
+
+std::string DiagonalRelation::getTypeName() {
+    const auto& types = relation.getAttributeTypes();
+    return !types.empty() && !types[0].empty() && types[0][0] == 'u' ? "t_diagonal_u" : "t_diagonal_i";
+}
+
+void DiagonalRelation::generateTypeStruct(GenDb& db) {
+    db.datastructureIncludes(getTypeName(), "\"souffle/datastructure/Diagonal.h\"");
+}
+
+// -------- Compact Ternary Relation --------
+
+void CompactRelation::computeIndices() {
+    computedIndices = {};
+}
+
+std::string CompactRelation::getTypeName() {
+    std::string result = "t_compact_";
+    for (const auto& type : relation.getAttributeTypes()) {
+        result += !type.empty() && type[0] == 'u' ? 'u' : 'i';
+    }
+    bool hasReverse = false;
+    bool hasCross = false;
+    for (const auto& search : indexSelection.getSearches()) {
+        const bool first = search[0] != ram::analysis::AttributeConstraint::None;
+        const bool second = search[1] != ram::analysis::AttributeConstraint::None;
+        const bool third = search[2] != ram::analysis::AttributeConstraint::None;
+        hasReverse |= !first && third;
+        hasCross |= first && !second && third;
+    }
+    result += "<" + std::string(hasReverse ? "true" : "false") + "," +
+              std::string(hasCross ? "true" : "false") + ">";
+    return result;
+}
+
+void CompactRelation::generateTypeStruct(GenDb& db) {
+    db.datastructureIncludes(getTypeName(), "\"souffle/datastructure/Compact.h\"");
 }
 
 }  // namespace souffle::synthesiser
