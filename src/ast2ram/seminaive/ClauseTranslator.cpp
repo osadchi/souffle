@@ -685,24 +685,32 @@ std::vector<ast::Atom*> ClauseTranslator::getAtomOrdering(const ast::Clause& cla
     }
     auto newOrder = context.getSipsMetric()->getReordering(&clause, atomNames);
 
-    // A delta of a subsumptive relation is already the iteration frontier.
-    // Keep it outermost so recursive consumers do not require a separate
-    // partially-bound index for every surrounding join shape.  Besides
-    // probing less data, this makes materialising the next delta markedly
-    // cheaper because indirect relations have fewer indexes to maintain.
-    if (isRecursive()) {
-        for (std::size_t atomIndex = 0; atomIndex < atoms.size(); ++atomIndex) {
-            if (atomNames[atomIndex].rfind("@delta_", 0) == 0 &&
-                    context.hasSubsumptiveClause(atoms[atomIndex]->getQualifiedName())) {
-                auto position = std::find(newOrder.begin(), newOrder.end(), atomIndex);
-                if (position != newOrder.end() && position != newOrder.begin()) {
-                    newOrder.erase(position);
-                    newOrder.insert(newOrder.begin(), atomIndex);
+    // A compile-time singleton fact is a parameter relation, not a useful
+    // outer-loop partition. For recursive clauses whose SIPS order starts
+    // with such a parameter, put the active subsumptive delta ahead of it.
+    // Keep the normal SIPS order for data-bearing first atoms: forcing every
+    // delta outermost can expand a large frontier before selective joins.
+    if (isRecursive() && !newOrder.empty()) {
+        const auto firstAtomIndex = newOrder.front();
+        const auto firstName = atoms[firstAtomIndex]->getQualifiedName();
+        const auto firstClauses = context.getProgram()->getClauses(firstName);
+        const bool firstIsCompileTimeSingleton = firstClauses.size() == 1 &&
+                                                 isFact(*firstClauses.front()) &&
+                                                 context.getLoadDirectives(firstName).empty();
+        if (firstIsCompileTimeSingleton) {
+            for (std::size_t atomIndex = 0; atomIndex < atoms.size(); ++atomIndex) {
+                if (atomNames[atomIndex].rfind("@delta_", 0) == 0) {
+                    auto position = std::find(newOrder.begin(), newOrder.end(), atomIndex);
+                    if (position != newOrder.end() && position != newOrder.begin()) {
+                        newOrder.erase(position);
+                        newOrder.insert(newOrder.begin(), atomIndex);
+                    }
+                    break;
                 }
-                break;
             }
         }
     }
+
     return reorderAtoms(atoms, newOrder);
 }
 
