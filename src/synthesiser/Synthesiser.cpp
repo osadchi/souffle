@@ -728,7 +728,7 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                    "\"SOUFFLE_PARALLEL_BEGIN relation="
                 << rel->getName()
                 << " partitions=\" << souffleTraceParallelTotal << \"\\n\";\n";
-            out << "PARALLEL_START\n";
+            out << "PARALLEL_START_IF(part.size() >= static_cast<std::size_t>(MAX_THREADS))\n";
             out << preamble.str();
             out << R"cpp(
                    #if defined _OPENMP && _OPENMP < 200805
@@ -825,7 +825,7 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             PRINT_BEGIN_COMMENT(out);
 
             out << "auto part = " << relName << "->partition();\n";
-            out << "PARALLEL_START\n";
+            out << "PARALLEL_START_IF(part.size() >= static_cast<std::size_t>(MAX_THREADS))\n";
             out << preamble.str();
             out << R"cpp(
                    #if defined _OPENMP && _OPENMP < 200805
@@ -1035,7 +1035,7 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                    "\"SOUFFLE_PARALLEL_BEGIN relation="
                 << rel->getName()
                 << " partitions=\" << souffleTraceParallelTotal << \"\\n\";\n";
-            out << "PARALLEL_START\n";
+            out << "PARALLEL_START_IF(part.size() >= static_cast<std::size_t>(MAX_THREADS))\n";
             out << preamble.str();
             out << R"cpp(
                    #if defined _OPENMP && _OPENMP < 200805
@@ -1128,7 +1128,7 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                 << "lowerUpperRange_" << keys << "(" << rangeBounds.first.str() << ","
                 << rangeBounds.second.str() << ");\n";
             out << "auto part = range.partition();\n";
-            out << "PARALLEL_START\n";
+            out << "PARALLEL_START_IF(part.size() >= static_cast<std::size_t>(MAX_THREADS))\n";
             out << preamble.str();
             out << R"cpp(
                    #if defined _OPENMP && _OPENMP < 200805
@@ -1653,7 +1653,7 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
             // create a partitioning of the relation to iterate over simeltaneously
             out << "auto part = " << relName << "->partition();\n";
-            out << "PARALLEL_START\n";
+            out << "PARALLEL_START_IF(part.size() >= static_cast<std::size_t>(MAX_THREADS))\n";
             out << preamble.str();
 
             // old OpenMP versions cannot loop on iterators

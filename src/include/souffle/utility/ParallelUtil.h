@@ -58,6 +58,7 @@ constexpr std::size_t hardware_destructive_interference_size = 2 * sizeof(max_al
 #ifdef _MSC_VER
 // support for a parallel region
 #define PARALLEL_START __pragma(omp parallel) {
+#define PARALLEL_START_IF(CONDITION) __pragma(omp parallel if(CONDITION)) {
 #define PARALLEL_END }
 
 // support for parallel loops
@@ -65,6 +66,9 @@ constexpr std::size_t hardware_destructive_interference_size = 2 * sizeof(max_al
 #else
 // support for a parallel region
 #define PARALLEL_START _Pragma("omp parallel") {
+#define SOUFFLE_PRAGMA_IMPL(X) _Pragma(#X)
+#define SOUFFLE_PRAGMA(X) SOUFFLE_PRAGMA_IMPL(X)
+#define PARALLEL_START_IF(CONDITION) SOUFFLE_PRAGMA(omp parallel if(CONDITION)) {
 #define PARALLEL_END }
 
 // support for parallel loops
@@ -95,6 +99,7 @@ constexpr std::size_t hardware_destructive_interference_size = 2 * sizeof(max_al
 
 // support for a parallel region => sequential execution
 #define PARALLEL_START {
+#define PARALLEL_START_IF(CONDITION) {
 #define PARALLEL_END }
 
 // support for parallel loops => simple sequential loop
