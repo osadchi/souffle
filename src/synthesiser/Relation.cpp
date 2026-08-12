@@ -52,9 +52,14 @@ Own<Relation> Relation::getSynthesiserRelation(
     const std::size_t indexCount = indexSelection.getAllOrders().size();
     // A direct relation stores the complete tuple in every B-tree index.
     // An indirect relation stores the tuple once and a pointer in each index.
-    // Use indirection only when it cuts estimated key storage by at least 25%.
-    const bool indirectSavesStorage = indexCount > 1 &&
-                                      4 * (arity + indexCount) <= 3 * arity * indexCount;
+    // Use indirection whenever it reduces the number of stored RamDomains.
+    // Requiring a 25% saving looks reasonable for small relations, but it is
+    // a scaling cliff for relations with tens of millions of tuples: a 3-ary
+    // relation with two indices stores six domains directly versus five with
+    // indirection, and that one-domain difference alone can be hundreds of
+    // megabytes.  The tuple set and all index orders remain identical.
+    const bool indirectSavesStorage =
+            indexCount > 1 && arity + indexCount < arity * indexCount;
 
     // Handle the qualifier in souffle code
     if (ramRel.getRepresentation() == RelationRepresentation::PROVENANCE) {
@@ -1411,6 +1416,12 @@ void CompactRelation::computeIndices() {
 }
 
 std::string CompactRelation::getTypeName() {
+    if (relation.getArity() == 2) {
+        return "t_compact_pair";
+    }
+    if (relation.getArity() == 4) {
+        return "t_compact_def_used";
+    }
     std::string result = "t_compact_";
     for (const auto& type : relation.getAttributeTypes()) {
         result += !type.empty() && type[0] == 'u' ? 'u' : 'i';

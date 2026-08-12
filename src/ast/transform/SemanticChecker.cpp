@@ -645,8 +645,9 @@ void SemanticCheckerImpl::checkRelation(const Relation& relation) {
                 relation.getSrcLoc());
     }
 
-    if (relation.getRepresentation() == RelationRepresentation::COMPACT && relation.getArity() != 3) {
-        report.addError("Compact relation " + toString(relation.getQualifiedName()) + " is not ternary",
+    if (relation.getRepresentation() == RelationRepresentation::COMPACT && relation.getArity() != 2 &&
+            relation.getArity() != 3 && relation.getArity() != 4) {
+        report.addError("Compact relation " + toString(relation.getQualifiedName()) + " has unsupported arity",
                 relation.getSrcLoc());
     }
 

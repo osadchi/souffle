@@ -253,6 +253,8 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
         std::ostringstream preamble;
         bool preambleIssued = false;
+        std::size_t nextTraceLoopId = 0;
+        std::vector<std::pair<std::size_t, std::string>> traceLoopStack;
 
     public:
         CodeEmitter(Synthesiser& syn) : synthesiser(syn), glb(synthesiser.glb) {
@@ -556,16 +558,31 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
 
         void visit_(type_identity<Loop>, const Loop& loop, std::ostream& out) override {
             PRINT_BEGIN_COMMENT(out);
+            const std::size_t traceLoopId = nextTraceLoopId++;
+            const std::string traceIter = "souffleTraceLoopIter" + std::to_string(traceLoopId);
+            traceLoopStack.emplace_back(traceLoopId, traceIter);
+            out << "std::size_t " << traceIter << " = 0;\n";
+            out << "if (std::getenv(\"SOUFFLE_TRACE_ITERATIONS_ALL\") != nullptr || "
+                   "std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr) "
+                   "std::cerr << \"SOUFFLE_LOOP_BEGIN loop="
+                << traceLoopId << "\\n\";\n";
             out << "iter = 0;\n";
             out << "for(;;) {\n";
             out << "if (std::getenv(\"SOUFFLE_TRACE_ITERATIONS_ALL\") != nullptr || "
                    "(std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr && "
-                   "(iter < 10 || iter % 1000 == 0))) "
-                   "std::cerr << \"SOUFFLE_ITERATION \" << iter << \"\\n\";\n";
+                   "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) "
+                   "std::cerr << \"SOUFFLE_ITERATION loop="
+                << traceLoopId << " iter=\" << " << traceIter << " << \"\\n\";\n";
             dispatch(loop.getBody(), out);
+            out << traceIter << "++;\n";
             out << "iter++;\n";
             out << "}\n";
+            out << "if (std::getenv(\"SOUFFLE_TRACE_ITERATIONS_ALL\") != nullptr || "
+                   "std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr) "
+                   "std::cerr << \"SOUFFLE_LOOP_END loop="
+                << traceLoopId << " iterations=\" << " << traceIter << " << \"\\n\";\n";
             out << "iter = 0;\n";
+            traceLoopStack.pop_back();
             PRINT_END_COMMENT(out);
         }
 
@@ -577,13 +594,38 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                     synthesiser.getRelationName(synthesiser.lookup(swap.getSecondRelation()));
 
             out << "std::swap(" << deltaKnowledge << ", " << newKnowledge << ");\n";
+            const bool hasTraceLoop = !traceLoopStack.empty();
+            const std::size_t traceLoopId = hasTraceLoop ? traceLoopStack.back().first : 0;
+            const std::string traceIter = hasTraceLoop ? traceLoopStack.back().second : "iter";
             out << "if ((std::getenv(\"SOUFFLE_TRACE_ITERATIONS_ALL\") != nullptr || "
                    "(std::getenv(\"SOUFFLE_TRACE_ITERATIONS\") != nullptr && "
-                   "(iter < 10 || iter % 1000 == 0))) && !"
+                   "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) && !"
                 << deltaKnowledge << "->empty()) std::cerr << "
-                   "\"SOUFFLE_DELTA relation="
+                   "\"SOUFFLE_DELTA loop="
+                << traceLoopId << " iter=\" << " << traceIter << " << \" relation="
                 << synthesiser.lookup(swap.getFirstRelation())->getName()
                 << " size=\" << " << deltaKnowledge << "->size() << \"\\n\";\n";
+            if (synthesiser.lookup(swap.getFirstRelation())->getName() ==
+                    "@delta_stack_def_use.live_var_at_block_end") {
+                out << "if (std::getenv(\"SOUFFLE_TRACE_LIVE_SAMPLES\") != nullptr && ("
+                    << traceIter << " < 10 || " << traceIter << " % 100 == 0) && !"
+                    << deltaKnowledge << "->empty()) {\n"
+                    << "std::size_t souffleLiveSampleCount = 0;\n"
+                    << "for (const auto& souffleLiveTuple : *" << deltaKnowledge << ") {\n"
+                    << "const RamDomain* souffleLiveUse = recordTable.unpack(souffleLiveTuple[1], 2);\n"
+                    << "if (souffleLiveUse == nullptr) continue;\n"
+                    << "const RamDomain* souffleLiveVar = recordTable.unpack(souffleLiveUse[1], 2);\n"
+                    << "if (souffleLiveVar == nullptr) continue;\n"
+                    << "std::cerr << \"SOUFFLE_LIVE_SAMPLE loop=" << traceLoopId
+                    << " iter=\" << " << traceIter
+                    << " << \" block=0x\" << std::hex << souffleLiveTuple[0]"
+                    << " << \" used_block=0x\" << souffleLiveUse[0] << std::dec"
+                    << " << \" base=\" << symTable.decode(souffleLiveVar[0])"
+                    << " << \" offset=\" << ramBitCast<RamSigned>(souffleLiveVar[1]) << \"\\n\";\n"
+                    << "if (++souffleLiveSampleCount == 8) break;\n"
+                    << "}\n"
+                    << "}\n";
+            }
             PRINT_END_COMMENT(out);
         }
 
@@ -669,6 +711,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
         void visit_(type_identity<DebugInfo>, const DebugInfo& dbg, std::ostream& out) override {
             PRINT_BEGIN_COMMENT(out);
             synthesiser.currentClass->addInclude("<chrono>", true);
+            const bool hasTraceLoop = !traceLoopStack.empty();
+            const std::size_t traceLoopId = hasTraceLoop ? traceLoopStack.back().first : 0;
+            const std::string traceIter = hasTraceLoop ? traceLoopStack.back().second : "iter";
             out << "{\n";
             out << "signalHandler->setMsg(R\"_(";
             out << dbg.getMessage();
@@ -684,8 +729,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             out << dbg.getMessage();
             out << ")_\").find(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\")) != std::string::npos)) || "
                    "(std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
-                   "(iter < 10 || iter % 1000 == 0))) "
-                   "std::cerr << \"SOUFFLE_RULE_BEGIN iter=\" << iter << R\"_( ";
+                   "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) "
+                   "std::cerr << \"SOUFFLE_RULE_BEGIN loop="
+                << traceLoopId << " iter=\" << " << traceIter << " << R\"_( ";
             out << dbg.getMessage();
             out << ")_\" << \"\\n\";\n";
 
@@ -696,7 +742,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
                    "std::chrono::duration_cast<std::chrono::milliseconds>("
                    "std::chrono::steady_clock::now() - souffleSlowRuleStart).count();\n"
                    "if (souffleSlowRuleMs >= 100) std::cerr << "
-                   "\"SOUFFLE_SLOW_RULE iter=\" << iter << \" ms=\" << souffleSlowRuleMs << R\"_( ";
+                   "\"SOUFFLE_SLOW_RULE loop="
+                << traceLoopId << " iter=\" << " << traceIter
+                << " << \" ms=\" << souffleSlowRuleMs << R\"_( ";
             out << dbg.getMessage();
             out << ")_\" << \"\\n\";\n"
                    "}\n";
@@ -706,8 +754,9 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             out << dbg.getMessage();
             out << ")_\").find(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\")) != std::string::npos)) || "
                    "(std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
-                   "(iter < 10 || iter % 1000 == 0))) "
-                   "std::cerr << \"SOUFFLE_RULE_END iter=\" << iter << \"\\n\";\n";
+                   "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) "
+                   "std::cerr << \"SOUFFLE_RULE_END loop="
+                << traceLoopId << " iter=\" << " << traceIter << " << \"\\n\";\n";
             out << "}\n";
             PRINT_END_COMMENT(out);
         }
