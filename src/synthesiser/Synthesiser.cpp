@@ -718,17 +718,23 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             out << "signalHandler->setMsg(R\"_(";
             out << dbg.getMessage();
             out << ")_\");\n";
-            out << "const bool souffleTraceSlowRule = "
+            out << "static const bool souffleTraceSlowRule = "
                    "std::getenv(\"SOUFFLE_TRACE_SLOW_RULES\") != nullptr;\n";
+            out << "static const bool souffleTraceRulesAll = "
+                   "std::getenv(\"SOUFFLE_TRACE_RULES_ALL\") != nullptr;\n";
+            out << "static const bool souffleTraceRules = "
+                   "std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr;\n";
+            out << "static const char* souffleTraceRulesFilter = "
+                   "std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\");\n";
             out << "const auto souffleSlowRuleStart = souffleTraceSlowRule "
                    "? std::chrono::steady_clock::now() "
                    ": std::chrono::steady_clock::time_point{};\n";
-            out << "if ((std::getenv(\"SOUFFLE_TRACE_RULES_ALL\") != nullptr && "
-                   "(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\") == nullptr || "
+            out << "if ((souffleTraceRulesAll && "
+                   "(souffleTraceRulesFilter == nullptr || "
                    "std::string(R\"_(";
             out << dbg.getMessage();
-            out << ")_\").find(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\")) != std::string::npos)) || "
-                   "(std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
+            out << ")_\").find(souffleTraceRulesFilter) != std::string::npos)) || "
+                   "(souffleTraceRules && "
                    "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) "
                    "std::cerr << \"SOUFFLE_RULE_BEGIN loop="
                 << traceLoopId << " iter=\" << " << traceIter << " << R\"_( ";
@@ -748,12 +754,12 @@ void Synthesiser::emitCode(std::ostream& out, const Statement& stmt) {
             out << dbg.getMessage();
             out << ")_\" << \"\\n\";\n"
                    "}\n";
-            out << "if ((std::getenv(\"SOUFFLE_TRACE_RULES_ALL\") != nullptr && "
-                   "(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\") == nullptr || "
+            out << "if ((souffleTraceRulesAll && "
+                   "(souffleTraceRulesFilter == nullptr || "
                    "std::string(R\"_(";
             out << dbg.getMessage();
-            out << ")_\").find(std::getenv(\"SOUFFLE_TRACE_RULES_FILTER\")) != std::string::npos)) || "
-                   "(std::getenv(\"SOUFFLE_TRACE_RULES\") != nullptr && "
+            out << ")_\").find(souffleTraceRulesFilter) != std::string::npos)) || "
+                   "(souffleTraceRules && "
                    "(" << traceIter << " < 10 || " << traceIter << " % 1000 == 0))) "
                    "std::cerr << \"SOUFFLE_RULE_END loop="
                 << traceLoopId << " iter=\" << " << traceIter << " << \"\\n\";\n";
