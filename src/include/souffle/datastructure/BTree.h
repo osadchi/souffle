@@ -34,61 +34,13 @@
 #include <typeinfo>
 #include <vector>
 #if defined(SOUFFLE_USE_MIMALLOC_BTREE) && defined(_WIN32)
+#include <mimalloc.h>
 #include <new>
-#include <windows.h>
 #endif
 
 namespace souffle {
 
 namespace detail {
-
-#if defined(SOUFFLE_USE_MIMALLOC_BTREE) && defined(_WIN32)
-class BTreeMimallocApi {
-public:
-    using AllocateFunction = void*(__cdecl*)(std::size_t);
-    using FreeFunction = void(__cdecl*)(void*);
-
-    BTreeMimallocApi() {
-        Module = LoadLibraryW(L"mimalloc.dll");
-        if (Module != nullptr) {
-            Allocate = reinterpret_cast<AllocateFunction>(GetProcAddress(Module, "mi_malloc"));
-            Free = reinterpret_cast<FreeFunction>(GetProcAddress(Module, "mi_free"));
-            if (Allocate == nullptr || Free == nullptr) {
-                Allocate = nullptr;
-                Free = nullptr;
-            }
-        }
-    }
-
-    void* allocate(std::size_t size) const {
-        if (Allocate == nullptr) {
-            return ::operator new(size);
-        }
-        if (void* memory = Allocate(size)) {
-            return memory;
-        }
-        throw std::bad_alloc();
-    }
-
-    void deallocate(void* memory) const noexcept {
-        if (Free == nullptr) {
-            ::operator delete(memory);
-        } else {
-            Free(memory);
-        }
-    }
-
-private:
-    HMODULE Module = nullptr;
-    AllocateFunction Allocate = nullptr;
-    FreeFunction Free = nullptr;
-};
-
-inline BTreeMimallocApi& getBTreeMimallocApi() {
-    static BTreeMimallocApi Api;
-    return Api;
-}
-#endif
 
 /**
  * The actual implementation of a b-tree data structure.
@@ -222,15 +174,18 @@ protected:
     struct node : public base {
 #if defined(SOUFFLE_USE_MIMALLOC_BTREE) && defined(_WIN32)
         static void* operator new(std::size_t size) {
-            return getBTreeMimallocApi().allocate(size);
+            if (void* memory = mi_malloc(size)) {
+                return memory;
+            }
+            throw std::bad_alloc();
         }
 
         static void operator delete(void* memory) noexcept {
-            getBTreeMimallocApi().deallocate(memory);
+            mi_free(memory);
         }
 
         static void operator delete(void* memory, std::size_t) noexcept {
-            getBTreeMimallocApi().deallocate(memory);
+            mi_free(memory);
         }
 #endif
 

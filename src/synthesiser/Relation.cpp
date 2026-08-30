@@ -1014,8 +1014,28 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     // purge method
     decl << "void purge();\n";
     def << "void Type::purge() {\n";
-    for (std::size_t i = 0; i < numIndexes; i++) {
-        def << "ind_" << i << ".clear();\n";
+    if (numIndexes > 1) {
+        // Clearing a large indirect relation is dominated by destroying each
+        // independent physical B-tree index.  Run those clears concurrently;
+        // PARALLEL_END is the barrier which keeps tuple storage alive until
+        // every index has released its pointers.
+        def << "if (size() >= 1000000) {\n";
+        def << "PARALLEL_START\n";
+        def << "pfor (std::size_t index = 0; index < " << numIndexes << "; ++index) {\n";
+        def << "switch (index) {\n";
+        for (std::size_t i = 0; i < numIndexes; i++) {
+            def << "case " << i << ": ind_" << i << ".clear(); break;\n";
+        }
+        def << "}\n";
+        def << "}\n";
+        def << "PARALLEL_END\n";
+        def << "} else {\n";
+        for (std::size_t i = 0; i < numIndexes; i++) {
+            def << "ind_" << i << ".clear();\n";
+        }
+        def << "}\n";
+    } else {
+        def << "ind_0.clear();\n";
     }
     def << "for (auto& table : dataTables) table.clear();\n";
     def << "}\n";
