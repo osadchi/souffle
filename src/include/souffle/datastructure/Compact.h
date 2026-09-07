@@ -473,6 +473,7 @@ struct t_compact_def_used {
     def_reg_index byDefReg;
     std::array<Table<t_key, 256>, LaneCount> dataTables;
     std::array<Lock, LaneCount> insertLocks;
+    std::array<t_key*, LaneCount> unpublished{};
 
     class iterator {
         using iter0 = typename def_used_index::iterator;
@@ -528,11 +529,22 @@ struct t_compact_def_used {
         hash ^= std::hash<RamDomain>{}(compact[1]) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
         hash ^= std::hash<RamDomain>{}(compact[2]) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
         const std::size_t lane = hash & (LaneCount - 1U);
-        auto lease = insertLocks[lane].acquire();
-        const t_key* probe = &compact;
-        if (byDefUsed.contains(probe, ctx.defUsedLower)) return false;
-        const t_key* stored = &dataTables[lane].insert(compact);
-        byDefUsed.insert(stored, ctx.defUsedLower);
+        [[maybe_unused]] auto lease = insertLocks[lane].acquire();
+        // Different lanes mutate the same B-tree. Its ordinary contains() is
+        // a quiescent-phase lookup, not a safe precheck for concurrent insert.
+        // Let the concurrent master insert decide uniqueness. On rejection it
+        // does not retain this pointer, so reuse that unpublished slot under
+        // the lane lock instead of allocating storage for every duplicate.
+        auto*& pending = unpublished[lane];
+        if (pending == nullptr) {
+            // Table's underlying object is mutable; its API returns const T&.
+            pending = const_cast<t_key*>(&dataTables[lane].insert(compact));
+        } else {
+            *pending = compact;
+        }
+        const t_key* stored = pending;
+        if (!byDefUsed.insert(stored, ctx.defUsedLower)) return false;
+        pending = nullptr;  // Published tuples are immutable from this point.
         byUsedReg.insert(stored, ctx.usedRegLower);
         byDefReg.insert(stored, ctx.defRegLower);
         return true;
@@ -629,6 +641,7 @@ public:
     }
     void purge() {
         byDefUsed.clear(); byUsedReg.clear(); byDefReg.clear();
+        unpublished.fill(nullptr);
         for (auto& table : dataTables) table.clear();
     }
     iterator begin() const { return iterator(byDefUsed.begin()); }
@@ -774,6 +787,7 @@ struct t_compact_indirect_base {
     cross_index cross;
     std::array<Table<t_key, 256>, LaneCount> dataTables;
     std::array<Lock, LaneCount> insertLocks;
+    std::array<t_key*, LaneCount> unpublished{};
 
     class iterator {
         using master_iterator = typename master_index::iterator;
@@ -851,11 +865,19 @@ struct t_compact_indirect_base {
         std::size_t hash = std::hash<RamDomain>{}(compact[0]);
         hash ^= std::hash<RamDomain>{}(compact[1]) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
         const std::size_t lane = hash & (LaneCount - 1);
-        auto lease = insertLocks[lane].acquire();
-        const t_key* probe = &compact;
-        if (master.contains(probe, ctx.masterLower)) return false;
-        const t_key* stored = &dataTables[lane].insert(compact);
-        master.insert(stored, ctx.masterLower);
+        [[maybe_unused]] auto lease = insertLocks[lane].acquire();
+        // As for def-use storage, contains() cannot race with other lanes'
+        // inserts. Reuse only a slot rejected by the concurrent master index;
+        // successfully published pointers remain immutable in every index.
+        auto*& pending = unpublished[lane];
+        if (pending == nullptr) {
+            pending = const_cast<t_key*>(&dataTables[lane].insert(compact));
+        } else {
+            *pending = compact;
+        }
+        const t_key* stored = pending;
+        if (!master.insert(stored, ctx.masterLower)) return false;
+        pending = nullptr;
         if constexpr (HasReverse) reverse.insert(stored, ctx.reverseLower);
         if constexpr (HasCross) cross.insert(stored, ctx.crossLower);
         return true;
@@ -953,6 +975,7 @@ public:
         master.clear();
         if constexpr (HasReverse) reverse.clear();
         if constexpr (HasCross) cross.clear();
+        unpublished.fill(nullptr);
         for (auto& table : dataTables) table.clear();
     }
     iterator begin() const {

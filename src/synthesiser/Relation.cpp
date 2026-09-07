@@ -725,6 +725,12 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     // per-lane slack to one sixteenth.
     decl << "std::array<Table<t_tuple,256>,IndirectLaneCount> dataTables;\n";
     decl << "std::array<Lock,IndirectLaneCount> insertLocks;\n";
+    // A failed master-index insertion must not publish tuple storage. Keep one
+    // reusable candidate per locked lane so duplicate-heavy rules do not grow
+    // the backing tables. More importantly, do not preflight insertion with
+    // contains(): ordinary B-tree lookup is a quiescent-phase operation and
+    // can race with another lane mutating the same master index.
+    decl << "std::array<t_tuple*,IndirectLaneCount> unpublished{};\n";
 
     // btree types
     for (std::size_t i = 0; i < inds.size(); i++) {
@@ -859,11 +865,17 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
             << "]) + 0x9e3779b9U + (tupleHash << 6U) + (tupleHash >> 2U);\n";
     }
     def << "const std::size_t lane = tupleHash & (IndirectLaneCount - 1);\n";
-    def << "const t_tuple* masterCopy = nullptr;\n";
-    def << "auto lease = insertLocks[lane].acquire();\n";
-    def << "if (contains(t, h)) return false;\n";
-    def << "masterCopy = &dataTables[lane].insert(t);\n";
-    def << "ind_" << masterIndex << ".insert(masterCopy, h.hints_" << masterIndex << "_lower);\n";
+    def << "[[maybe_unused]] auto lease = insertLocks[lane].acquire();\n";
+    def << "auto*& pending = unpublished[lane];\n";
+    def << "if (pending == nullptr) {\n";
+    def << "pending = const_cast<t_tuple*>(&dataTables[lane].insert(t));\n";
+    def << "} else {\n";
+    def << "*pending = t;\n";
+    def << "}\n";
+    def << "const t_tuple* masterCopy = pending;\n";
+    def << "if (!ind_" << masterIndex << ".insert(masterCopy, h.hints_" << masterIndex
+        << "_lower)) return false;\n";
+    def << "pending = nullptr;\n";
     for (std::size_t i = 0; i < numIndexes; i++) {
         if (i != masterIndex) {
             def << "ind_" << i << ".insert(masterCopy, h.hints_" << i << "_lower"
@@ -1037,6 +1049,7 @@ void IndirectRelation::generateTypeStruct(GenDb& db) {
     } else {
         def << "ind_0.clear();\n";
     }
+    def << "unpublished.fill(nullptr);\n";
     def << "for (auto& table : dataTables) table.clear();\n";
     def << "}\n";
 
